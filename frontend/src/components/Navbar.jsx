@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { ShoppingBag, Sparkles, User, LogOut } from 'lucide-react';
+import { ShoppingBag, Sparkles, User, LogOut, Package, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function Navbar() {
@@ -25,6 +25,28 @@ export default function Navbar() {
           <Link to="/" className="nav-link">
             Explore
           </Link>
+        {user && user.role === 'admin' && (
+            <Link
+              to="/admin"
+              className="nav-link"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                color: '#4f46e5',
+                background: '#eef2ff',
+              }}
+            >
+              <ShieldCheck size={16} />
+              Admin
+            </Link>
+          )}
+          {user && (
+            <Link to="/orders" className="nav-link" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <Package size={16} />
+              Orders
+            </Link>
+          )}
 
           <Link to="/cart" className="cart-pill">
             <ShoppingBag size={18} />

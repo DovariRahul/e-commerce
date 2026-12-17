@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Trash2, Plus, Minus, ShoppingBag, ArrowRight, Package } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
+import { useNavigate } from 'react-router-dom';
 
 export default function CartPage() {
   const { user, refreshCartCount } = useAuth();
@@ -10,7 +11,8 @@ export default function CartPage() {
   const [subtotal, setSubtotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [updatingId, setUpdatingId] = useState(null);
-
+  const navigate = useNavigate();
+  
   useEffect(() => {
     async function fetchCart() {
       if (!user) {
@@ -268,8 +270,8 @@ export default function CartPage() {
             <button
               className="btn btn-primary"
               style={{ width: '100%' }}
-              onClick={() => alert('Checkout & Payments API comes next in Phase 4!')}
-            >
+              onClick={() => navigate('/checkout')}
+              >
               Proceed to Checkout
               <ArrowRight size={18} />
             </button>

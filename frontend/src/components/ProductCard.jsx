@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+// 1. Added Link to the import below
+import { Link, useNavigate } from 'react-router-dom';
 import { ShoppingCart, Check, Package } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
@@ -22,7 +23,6 @@ export default function ProductCard({ product }) {
 
     setAdding(true);
     try {
-      // Check if item is already in cart so repeated clicks increment quantity
       const cartRes = await axiosClient.get('/cart');
       const existingItem = (cartRes.data.items || []).find(
         (item) => item.product_id === product.id
@@ -46,7 +46,8 @@ export default function ProductCard({ product }) {
 
   return (
     <article className="product-card">
-      <div className="product-img-wrap">
+      {/* 2. Changed this wrapper from <div> to <Link> so clicking the image opens the detail page */}
+      <Link to={`/products/${product.id}`} className="product-img-wrap">
         {product.image_url && !imgError ? (
           <img
             src={product.image_url}
@@ -70,10 +71,17 @@ export default function ProductCard({ product }) {
         {product.category_name && (
           <span className="category-chip">{product.category_name}</span>
         )}
-      </div>
+      </Link>
 
       <div className="product-body">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '0.35rem',
+          }}
+        >
           <span
             style={{
               fontSize: '0.75rem',
@@ -89,7 +97,11 @@ export default function ProductCard({ product }) {
           </span>
         </div>
 
-        <h3 className="product-title">{product.name}</h3>
+        {/* 3. Wrapped the title in <Link> so clicking the product name also opens the detail page */}
+        <Link to={`/products/${product.id}`}>
+          <h3 className="product-title">{product.name}</h3>
+        </Link>
+
         <p className="product-desc">
           {product.description || 'Crafted for everyday performance and modern style.'}
         </p>
@@ -97,6 +109,7 @@ export default function ProductCard({ product }) {
         <div className="product-footer">
           <span className="price-tag">${Number(product.price).toFixed(2)}</span>
 
+          {/* Kept outside <Link> so clicking Add only adds to cart */}
           <button
             onClick={handleAddToCart}
             disabled={outOfStock || adding}
