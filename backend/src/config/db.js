@@ -1,6 +1,7 @@
-const path = require('path');
+require('dotenv').config();
 const mysql = require('mysql2/promise');
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+
+const useSSL = process.env.DB_SSL === 'true';
 
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
@@ -11,21 +12,12 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
+  ssl: useSSL
+    ? {
+        minVersion: 'TLSv1.2',
+        rejectUnauthorized: true,
+      }
+    : undefined,
 });
-
-// Quick connection check when running this file directly
-async function testConnection() {
-  try {
-    const connection = await pool.getConnection();
-    console.log(`Connected to MySQL database: ${process.env.DB_NAME}`);
-    connection.release();
-  } catch (error) {
-    console.error('Database connection failed:', error.message);
-  }
-}
-
-if (require.main === module) {
-  testConnection();
-}
 
 module.exports = pool;

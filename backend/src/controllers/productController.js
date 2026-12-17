@@ -9,7 +9,7 @@ function toSlug(text) {
     .replace(/^-+|-+$/g, '');
 }
 
-// GET /api/products
+// GET /api/products (Public: active products only)
 async function getProducts(req, res, next) {
   try {
     const {
@@ -55,7 +55,6 @@ async function getProducts(req, res, next) {
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 12));
     const offset = (pageNum - 1) * limitNum;
 
-    // Total matching products for pagination
     const [countRows] = await pool.query(
       `SELECT COUNT(*) AS total
        FROM products p
@@ -65,10 +64,10 @@ async function getProducts(req, res, next) {
     );
     const total = countRows[0].total;
 
-    // Paginated product list
     const [items] = await pool.query(
       `SELECT p.id, p.category_id, c.name AS category_name, c.slug AS category_slug,
-              p.name, p.slug, p.description, p.price, p.stock_quantity, p.image_url, p.created_at
+              p.name, p.slug, p.description, p.price, p.stock_quantity, p.image_url,
+              p.is_active, p.created_at
        FROM products p
        JOIN categories c ON p.category_id = c.id
        ${whereClause}
@@ -89,12 +88,35 @@ async function getProducts(req, res, next) {
   }
 }
 
-// GET /api/products/:id
+// GET /api/products/admin/all (Admin only: includes active AND hidden products)
+async function getAllProductsAdmin(req, res, next) {
+  try {
+    const [items] = await pool.query(
+      `SELECT p.id, p.category_id, c.name AS category_name, c.slug AS category_slug,
+              p.name, p.slug, p.description, p.price, p.stock_quantity, p.image_url,
+              p.is_active, p.created_at
+       FROM products p
+       JOIN categories c ON p.category_id = c.id
+       ORDER BY p.is_active DESC, p.created_at DESC`
+    );
+
+    res.status(200).json({
+      success: true,
+      items,
+      total: items.length,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+// GET /api/products/:id (Public)
 async function getProductById(req, res, next) {
   try {
     const [rows] = await pool.query(
       `SELECT p.id, p.category_id, c.name AS category_name, c.slug AS category_slug,
-              p.name, p.slug, p.description, p.price, p.stock_quantity, p.image_url, p.created_at
+              p.name, p.slug, p.description, p.price, p.stock_quantity, p.image_url,
+              p.is_active, p.created_at
        FROM products p
        JOIN categories c ON p.category_id = c.id
        WHERE p.id = ? AND p.is_active = TRUE`,
@@ -228,6 +250,12 @@ async function updateProduct(req, res, next) {
       product: updatedRows[0],
     });
   } catch (error) {
+    if (error.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid category_id.',
+      });
+    }
     next(error);
   }
 }
@@ -249,7 +277,7 @@ async function deleteProduct(req, res, next) {
 
     res.status(200).json({
       success: true,
-      message: 'Product deactivated.',
+      message: 'Product hidden from storefront.',
     });
   } catch (error) {
     next(error);
@@ -258,6 +286,7 @@ async function deleteProduct(req, res, next) {
 
 module.exports = {
   getProducts,
+  getAllProductsAdmin,
   getProductById,
   createProduct,
   updateProduct,

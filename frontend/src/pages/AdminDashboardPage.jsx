@@ -1,11 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Package,
   ShoppingBag,
   PlusCircle,
   Trash2,
+  RotateCcw,
+  Pencil,
+  X,
+  Search,
   DollarSign,
   AlertTriangle,
   CheckCircle2,
@@ -13,7 +16,6 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
-import { useAuth } from '../context/AuthContext';
 
 const STATUS_COLORS = {
   pending: { bg: '#fef3c7', text: '#b45309' },
@@ -24,15 +26,20 @@ const STATUS_COLORS = {
 };
 
 export default function AdminDashboardPage() {
-  const { user } = useAuth();
-  const navigate = useNavigate();
-
   const [activeTab, setActiveTab] = useState('orders'); // 'orders' | 'products' | 'create'
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  // Filters
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+  const [productSearch, setProductSearch] = useState('');
+
+  // Edit modal state
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // New Category form state
   const [categoryName, setCategoryName] = useState('');
@@ -58,7 +65,7 @@ export default function AdminDashboardPage() {
     setLoading(true);
     try {
       const [prodRes, catRes, orderRes] = await Promise.all([
-        axiosClient.get('/products', { params: { limit: 50 } }),
+        axiosClient.get('/products/admin/all'),
         axiosClient.get('/categories'),
         axiosClient.get('/orders/admin/all'),
       ]);
@@ -81,14 +88,10 @@ export default function AdminDashboardPage() {
   }, []);
 
   useEffect(() => {
-    if (!user || user.role !== 'admin') {
-      navigate('/');
-      return;
-    }
     loadDashboardData();
-  }, [user, navigate, loadDashboardData]);
+  }, [loadDashboardData]);
 
-  // Update order status
+  // Update order fulfillment status
   const handleStatusChange = async (orderId, newStatus) => {
     try {
       await axiosClient.put(`/orders/${orderId}/status`, { status: newStatus });
@@ -103,7 +106,7 @@ export default function AdminDashboardPage() {
 
   // Quick restock product (+5 units)
   const handleRestock = async (product, delta = 5) => {
-    const updatedStock = Math.max(0, product.stock_quantity + delta);
+    const updatedStock = Math.max(0, Number(product.stock_quantity) + delta);
     try {
       await axiosClient.put(`/products/${product.id}`, {
         stock_quantity: updatedStock,
@@ -113,19 +116,72 @@ export default function AdminDashboardPage() {
       );
       showToast('success', `Updated "${product.name}" stock to ${updatedStock} units.`);
     } catch (error) {
-      showToast('error', 'Failed to update stock.');
+      showToast('error', error.response?.data?.message || 'Failed to update stock.');
     }
   };
 
-  // Soft-delete product
+  // Soft-delete (hide) product
   const handleDeactivateProduct = async (product) => {
-    if (!window.confirm(`Remove "${product.name}" from the active storefront?`)) return;
+    if (!window.confirm(`Hide "${product.name}" from the public storefront?`)) return;
     try {
       await axiosClient.delete(`/products/${product.id}`);
-      setProducts((prev) => prev.filter((p) => p.id !== product.id));
-      showToast('success', `"${product.name}" deactivated from storefront.`);
+      setProducts((prev) =>
+        prev.map((p) => (p.id === product.id ? { ...p, is_active: 0 } : p))
+      );
+      showToast('success', `"${product.name}" is now hidden from shoppers.`);
     } catch (error) {
-      showToast('error', 'Failed to deactivate product.');
+      showToast('error', error.response?.data?.message || 'Failed to hide product.');
+    }
+  };
+
+  // Restore hidden product
+  const handleRestoreProduct = async (product) => {
+    try {
+      await axiosClient.put(`/products/${product.id}`, { is_active: true });
+      setProducts((prev) =>
+        prev.map((p) => (p.id === product.id ? { ...p, is_active: 1 } : p))
+      );
+      showToast('success', `"${product.name}" is live on the storefront again.`);
+    } catch (error) {
+      showToast('error', error.response?.data?.message || 'Failed to restore product.');
+    }
+  };
+
+  // Save edits from modal
+  const openEditModal = (product) => {
+    setEditingProduct({
+      id: product.id,
+      category_id: String(product.category_id),
+      name: product.name || '',
+      description: product.description || '',
+      price: String(product.price),
+      stock_quantity: String(product.stock_quantity),
+      image_url: product.image_url || '',
+    });
+  };
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    setSavingEdit(true);
+
+    try {
+      await axiosClient.put(`/products/${editingProduct.id}`, {
+        category_id: Number(editingProduct.category_id),
+        name: editingProduct.name.trim(),
+        description: editingProduct.description.trim() || null,
+        price: Number(editingProduct.price),
+        stock_quantity: Number(editingProduct.stock_quantity),
+        image_url: editingProduct.image_url.trim() || null,
+      });
+
+      await loadDashboardData();
+      setEditingProduct(null);
+      showToast('success', 'Product changes saved.');
+    } catch (error) {
+      showToast('error', error.response?.data?.message || 'Could not save product edits.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -181,13 +237,28 @@ export default function AdminDashboardPage() {
     }
   };
 
-  if (!user || user.role !== 'admin') return null;
-
-  // Store KPI Metrics
+  // Derived KPI metrics
+  const activeProducts = products.filter((p) => Boolean(p.is_active));
+  const hiddenCount = products.length - activeProducts.length;
+  const lowStockCount = activeProducts.filter((p) => Number(p.stock_quantity) <= 5).length;
   const totalRevenue = orders
     .filter((o) => o.status !== 'cancelled')
     .reduce((sum, o) => sum + Number(o.total_amount), 0);
-  const lowStockCount = products.filter((p) => p.stock_quantity <= 5).length;
+
+  // Filtered lists
+  const filteredOrders =
+    orderStatusFilter === 'all'
+      ? orders
+      : orders.filter((o) => (o.status || 'pending') === orderStatusFilter);
+
+  const filteredProducts = products.filter((p) => {
+    const query = productSearch.trim().toLowerCase();
+    if (!query) return true;
+    return (
+      (p.name || '').toLowerCase().includes(query) ||
+      (p.category_name || '').toLowerCase().includes(query)
+    );
+  });
 
   return (
     <main className="container" style={{ padding: '2rem 1.5rem 4rem' }}>
@@ -228,7 +299,7 @@ export default function AdminDashboardPage() {
         </button>
       </div>
 
-      {/* Feedback Banner */}
+      {/* Toast Banner */}
       {feedback.text && (
         <div
           style={{
@@ -308,8 +379,13 @@ export default function AdminDashboardPage() {
             <span>Active Products</span>
             <Package size={18} color="#10b981" />
           </div>
-          <div style={{ fontSize: '1.85rem', fontWeight: 800, marginTop: '0.35rem' }}>
-            {products.length}
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem', marginTop: '0.35rem' }}>
+            <span style={{ fontSize: '1.85rem', fontWeight: 800 }}>{activeProducts.length}</span>
+            {hiddenCount > 0 && (
+              <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                ({hiddenCount} hidden)
+              </span>
+            )}
           </div>
         </div>
 
@@ -358,161 +434,267 @@ export default function AdminDashboardPage() {
         <p style={{ color: 'var(--text-muted)', padding: '2rem 0' }}>Loading store records...</p>
       ) : activeTab === 'orders' ? (
         /* TAB 1: CUSTOMER ORDERS MANAGEMENT */
-        <section
-          style={{
-            background: '#ffffff',
-            borderRadius: 'var(--radius-lg)',
-            border: '1px solid var(--border-light)',
-            boxShadow: 'var(--shadow-card)',
-            overflowX: 'auto',
-          }}
-        >
-          {orders.length === 0 ? (
-            <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-              No customer orders have been placed yet.
-            </div>
-          ) : (
+        <section>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
+            {['all', 'pending', 'paid', 'shipped', 'delivered', 'cancelled'].map((status) => (
+              <button
+                key={status}
+                onClick={() => setOrderStatusFilter(status)}
+                className="btn btn-outline"
+                style={{
+                  padding: '0.35rem 0.85rem',
+                  fontSize: '0.82rem',
+                  textTransform: 'capitalize',
+                  borderColor: orderStatusFilter === status ? 'var(--primary)' : undefined,
+                  background: orderStatusFilter === status ? '#eef2ff' : undefined,
+                  color: orderStatusFilter === status ? 'var(--primary)' : undefined,
+                }}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
+
+          <div
+            style={{
+              background: '#ffffff',
+              borderRadius: 'var(--radius-lg)',
+              border: '1px solid var(--border-light)',
+              boxShadow: 'var(--shadow-card)',
+              overflowX: 'auto',
+            }}
+          >
+            {filteredOrders.length === 0 ? (
+              <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                No orders match the selected filter.
+              </div>
+            ) : (
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.92rem' }}>
+                <thead>
+                  <tr style={{ background: '#f8fafc', borderBottom: '1px solid var(--border-light)' }}>
+                    <th style={{ padding: '1rem' }}>Order</th>
+                    <th style={{ padding: '1rem' }}>Customer</th>
+                    <th style={{ padding: '1rem' }}>Items</th>
+                    <th style={{ padding: '1rem' }}>Total</th>
+                    <th style={{ padding: '1rem' }}>Fulfillment Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredOrders.map((order) => {
+                    const badge = STATUS_COLORS[order.status] || STATUS_COLORS.pending;
+                    return (
+                      <tr key={order.id} style={{ borderBottom: '1px solid var(--border-light)' }}>
+                        <td style={{ padding: '1rem', verticalAlign: 'top' }}>
+                          <strong>#{order.id}</strong>
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            {new Date(order.created_at).toLocaleDateString()}
+                          </div>
+                        </td>
+
+                        <td style={{ padding: '1rem', verticalAlign: 'top' }}>
+                          <strong>{order.customer_name}</strong>
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            {order.customer_email}
+                          </div>
+                          {order.city && (
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                              {order.city}, {order.state}
+                            </div>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '1rem', verticalAlign: 'top' }}>
+                          {(order.items || []).map((item, i) => (
+                            <div key={i} style={{ fontSize: '0.85rem' }}>
+                              {item.product_name} × <strong>{item.quantity}</strong>
+                            </div>
+                          ))}
+                        </td>
+
+                        <td style={{ padding: '1rem', verticalAlign: 'top', fontWeight: 800, color: 'var(--primary)' }}>
+                          ${Number(order.total_amount).toFixed(2)}
+                        </td>
+
+                        <td style={{ padding: '1rem', verticalAlign: 'top' }}>
+                          <select
+                            value={order.status || 'pending'}
+                            onChange={(e) => handleStatusChange(order.id, e.target.value)}
+                            style={{
+                              padding: '0.42rem 0.75rem',
+                              borderRadius: '999px',
+                              border: 'none',
+                              fontWeight: 700,
+                              fontSize: '0.82rem',
+                              background: badge.bg,
+                              color: badge.text,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="paid">Paid</option>
+                            <option value="shipped">Shipped</option>
+                            <option value="delivered">Delivered</option>
+                            <option value="cancelled">Cancelled</option>
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+      ) : activeTab === 'products' ? (
+        /* TAB 2: INVENTORY, EDIT & VISIBILITY MANAGEMENT */
+        <section>
+          <div style={{ position: 'relative', maxWidth: '340px', marginBottom: '1rem' }}>
+            <Search
+              size={17}
+              color="#64748b"
+              style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+            />
+            <input
+              type="text"
+              className="form-input"
+              placeholder="Search by product or category..."
+              value={productSearch}
+              onChange={(e) => setProductSearch(e.target.value)}
+              style={{ paddingLeft: '2.35rem', borderRadius: '999px' }}
+            />
+          </div>
+
+          <div
+            style={{
+              background: '#ffffff',
+              borderRadius: 'var(--radius-lg)',
+              border: '1px solid var(--border-light)',
+              boxShadow: 'var(--shadow-card)',
+              overflowX: 'auto',
+            }}
+          >
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.92rem' }}>
               <thead>
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid var(--border-light)' }}>
-                  <th style={{ padding: '1rem' }}>Order</th>
-                  <th style={{ padding: '1rem' }}>Customer</th>
-                  <th style={{ padding: '1rem' }}>Items</th>
-                  <th style={{ padding: '1rem' }}>Total</th>
-                  <th style={{ padding: '1rem' }}>Fulfillment Status</th>
+                  <th style={{ padding: '1rem' }}>Product</th>
+                  <th style={{ padding: '1rem' }}>Category</th>
+                  <th style={{ padding: '1rem' }}>Price</th>
+                  <th style={{ padding: '1rem' }}>Stock</th>
+                  <th style={{ padding: '1rem' }}>Visibility</th>
+                  <th style={{ padding: '1rem' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {orders.map((order) => {
-                  const badge = STATUS_COLORS[order.status] || STATUS_COLORS.pending;
-                  return (
-                    <tr key={order.id} style={{ borderBottom: '1px solid var(--border-light)' }}>
-                      <td style={{ padding: '1rem', verticalAlign: 'top' }}>
-                        <strong>#{order.id}</strong>
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          {new Date(order.created_at).toLocaleDateString()}
-                        </div>
-                      </td>
+                {filteredProducts.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                      No matching products found.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredProducts.map((prod) => {
+                    const isActive = Boolean(prod.is_active);
+                    return (
+                      <tr
+                        key={prod.id}
+                        style={{
+                          borderBottom: '1px solid var(--border-light)',
+                          opacity: isActive ? 1 : 0.65,
+                        }}
+                      >
+                        <td style={{ padding: '1rem', fontWeight: 700 }}>{prod.name}</td>
+                        <td style={{ padding: '1rem', color: 'var(--text-muted)' }}>{prod.category_name}</td>
+                        <td style={{ padding: '1rem', fontWeight: 700, color: 'var(--primary)' }}>
+                          ${Number(prod.price).toFixed(2)}
+                        </td>
+                        <td style={{ padding: '1rem' }}>
+                          <span
+                            style={{
+                              fontWeight: 800,
+                              color: Number(prod.stock_quantity) <= 5 ? '#f97316' : '#10b981',
+                            }}
+                          >
+                            {prod.stock_quantity} units
+                          </span>
+                        </td>
+                        <td style={{ padding: '1rem' }}>
+                          <span
+                            style={{
+                              padding: '0.25rem 0.65rem',
+                              borderRadius: '999px',
+                              fontSize: '0.78rem',
+                              fontWeight: 700,
+                              background: isActive ? '#d1fae5' : '#e2e8f0',
+                              color: isActive ? '#047857' : '#475569',
+                            }}
+                          >
+                            {isActive ? 'Active' : 'Hidden'}
+                          </span>
+                        </td>
+                        <td style={{ padding: '1rem', display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <button
+                            onClick={() => openEditModal(prod)}
+                            className="btn btn-outline"
+                            title="Edit product"
+                            style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem' }}
+                          >
+                            <Pencil size={14} />
+                            Edit
+                          </button>
 
-                      <td style={{ padding: '1rem', verticalAlign: 'top' }}>
-                        <strong>{order.customer_name}</strong>
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          {order.customer_email}
-                        </div>
-                        {order.city && (
-                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                            {order.city}, {order.state}
-                          </div>
-                        )}
-                      </td>
+                          <button
+                            onClick={() => handleRestock(prod, 5)}
+                            className="btn btn-outline"
+                            style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem' }}
+                          >
+                            +5 Stock
+                          </button>
 
-                      <td style={{ padding: '1rem', verticalAlign: 'top' }}>
-                        {(order.items || []).map((item, i) => (
-                          <div key={i} style={{ fontSize: '0.85rem' }}>
-                            {item.product_name} × <strong>{item.quantity}</strong>
-                          </div>
-                        ))}
-                      </td>
-
-                      <td style={{ padding: '1rem', verticalAlign: 'top', fontWeight: 800, color: 'var(--primary)' }}>
-                        ${Number(order.total_amount).toFixed(2)}
-                      </td>
-
-                      <td style={{ padding: '1rem', verticalAlign: 'top' }}>
-                        <select
-                          value={order.status || 'pending'}
-                          onChange={(e) => handleStatusChange(order.id, e.target.value)}
-                          style={{
-                            padding: '0.42rem 0.75rem',
-                            borderRadius: '999px',
-                            border: 'none',
-                            fontWeight: 700,
-                            fontSize: '0.82rem',
-                            background: badge.bg,
-                            color: badge.text,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <option value="pending">Pending</option>
-                          <option value="paid">Paid</option>
-                          <option value="shipped">Shipped</option>
-                          <option value="delivered">Delivered</option>
-                          <option value="cancelled">Cancelled</option>
-                        </select>
-                      </td>
-                    </tr>
-                  );
-                })}
+                          {isActive ? (
+                            <button
+                              onClick={() => handleDeactivateProduct(prod)}
+                              title="Hide product"
+                              style={{
+                                background: '#fef2f2',
+                                color: '#dc2626',
+                                border: 'none',
+                                padding: '0.42rem 0.65rem',
+                                borderRadius: '8px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => handleRestoreProduct(prod)}
+                              title="Restore product"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.3rem',
+                                background: '#ecfdf5',
+                                color: '#047857',
+                                border: 'none',
+                                padding: '0.4rem 0.65rem',
+                                borderRadius: '8px',
+                                fontWeight: 700,
+                                fontSize: '0.8rem',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <RotateCcw size={14} />
+                              Restore
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
-          )}
-        </section>
-      ) : activeTab === 'products' ? (
-        /* TAB 2: INVENTORY & PRODUCT MANAGEMENT */
-        <section
-          style={{
-            background: '#ffffff',
-            borderRadius: 'var(--radius-lg)',
-            border: '1px solid var(--border-light)',
-            boxShadow: 'var(--shadow-card)',
-            overflowX: 'auto',
-          }}
-        >
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.92rem' }}>
-            <thead>
-              <tr style={{ background: '#f8fafc', borderBottom: '1px solid var(--border-light)' }}>
-                <th style={{ padding: '1rem' }}>Product</th>
-                <th style={{ padding: '1rem' }}>Category</th>
-                <th style={{ padding: '1rem' }}>Price</th>
-                <th style={{ padding: '1rem' }}>Stock</th>
-                <th style={{ padding: '1rem' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {products.map((prod) => (
-                <tr key={prod.id} style={{ borderBottom: '1px solid var(--border-light)' }}>
-                  <td style={{ padding: '1rem', fontWeight: 700 }}>{prod.name}</td>
-                  <td style={{ padding: '1rem', color: 'var(--text-muted)' }}>{prod.category_name}</td>
-                  <td style={{ padding: '1rem', fontWeight: 700, color: 'var(--primary)' }}>
-                    ${Number(prod.price).toFixed(2)}
-                  </td>
-                  <td style={{ padding: '1rem' }}>
-                    <span
-                      style={{
-                        fontWeight: 800,
-                        color: prod.stock_quantity <= 5 ? '#f97316' : '#10b981',
-                      }}
-                    >
-                      {prod.stock_quantity} units
-                    </span>
-                  </td>
-                  <td style={{ padding: '1rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => handleRestock(prod, 5)}
-                      className="btn btn-outline"
-                      style={{ padding: '0.35rem 0.7rem', fontSize: '0.8rem' }}
-                    >
-                      +5 Stock
-                    </button>
-                    <button
-                      onClick={() => handleDeactivateProduct(prod)}
-                      title="Deactivate product"
-                      style={{
-                        background: '#fef2f2',
-                        color: '#dc2626',
-                        border: 'none',
-                        padding: '0.42rem 0.65rem',
-                        borderRadius: '8px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          </div>
         </section>
       ) : (
         /* TAB 3: ADD NEW PRODUCT & CATEGORY */
@@ -524,7 +706,6 @@ export default function AdminDashboardPage() {
             alignItems: 'start',
           }}
         >
-          {/* Add Product Form */}
           <form
             onSubmit={handleCreateProduct}
             style={{
@@ -627,7 +808,6 @@ export default function AdminDashboardPage() {
             </button>
           </form>
 
-          {/* Add Category Card */}
           <form
             onSubmit={handleCreateCategory}
             style={{
@@ -660,6 +840,147 @@ export default function AdminDashboardPage() {
             </button>
           </form>
         </section>
+      )}
+
+      {/* EDIT PRODUCT MODAL */}
+      {editingProduct && (
+        <div
+          onClick={() => setEditingProduct(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+            zIndex: 200,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '560px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              background: '#ffffff',
+              borderRadius: 'var(--radius-lg)',
+              padding: '1.75rem',
+              boxShadow: 'var(--shadow-hover)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+              <h2 style={{ fontSize: '1.3rem', fontWeight: 800 }}>
+                Edit Product #{editingProduct.id}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                style={{
+                  background: '#f1f5f9',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '0.4rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit}>
+              <div className="form-group">
+                <label className="form-label">Product Name</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={editingProduct.name}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Category</label>
+                <select
+                  className="form-input"
+                  value={editingProduct.category_id}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, category_id: e.target.value })}
+                  required
+                >
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Description</label>
+                <textarea
+                  rows="3"
+                  className="form-input"
+                  value={editingProduct.description}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                <div className="form-group">
+                  <label className="form-label">Price ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    className="form-input"
+                    value={editingProduct.price}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, price: e.target.value })}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Stock Quantity</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="form-input"
+                    value={editingProduct.stock_quantity}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, stock_quantity: e.target.value })}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Image URL</label>
+                <input
+                  type="url"
+                  className="form-input"
+                  placeholder="https://..."
+                  value={editingProduct.image_url}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, image_url: e.target.value })}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setEditingProduct(null)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingEdit}>
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </main>
   );
